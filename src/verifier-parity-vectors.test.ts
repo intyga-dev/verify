@@ -72,6 +72,13 @@ interface Fixtures {
     delegation: Section
     agentAuthority: Section
   }
+  postQuantum: {
+    keys: KeyFixture[]
+    approvals: Section
+    delegation: Section
+    agentAuthority: Section
+    bundles: { cases: Case[] }
+  }
 }
 interface Section {
   expected: Obj
@@ -266,6 +273,16 @@ test("shared enrolled approver device vectors (own keys, DIV §4.3.2)", () => {
   runAuthorityCases(section.agentAuthority, keys)
 })
 
+test("shared post-quantum vectors (own keys, ADR 032)", () => {
+  const section = fixtures.postQuantum
+  const keys: KeyTable = new Map(section.keys.map((k) => [k.id, k]))
+  assert.ok(section.approvals.cases.length > 0 && section.bundles.cases.length > 0)
+  runApprovalCases(section.approvals, keys)
+  runDelegationCases(section.delegation, keys)
+  runAuthorityCases(section.agentAuthority, keys)
+  runBundleCases(section.bundles.cases, keys, undefined)
+})
+
 test("shared approval signature-algorithm and four-eyes vectors", () => {
   runApprovalCases(fixtures.approvals, keyById)
 })
@@ -296,7 +313,18 @@ function runBundleCases(cases: Case[], keys: KeyTable, defaultPolicy: Obj | unde
   for (const c of cases) {
     const o = c.options ?? {}
     const policy = (c.policy ?? defaultPolicy) as unknown as AnchorPolicy | undefined
+    // postQuantum section: caller signer trust by key id, and requireSignatures.
+    const signerIds = o.signerKeyIds as Record<string, string[]> | undefined
+    const signaturePolicy: AuditSignaturePolicy | undefined = signerIds
+      ? {
+          trustedSigners: Object.fromEntries(
+            Object.entries(signerIds).map(([did, ids]) => [did, ids.map((id) => keys.get(id)!.spkiB64)]),
+          ),
+        }
+      : undefined
     const result = verifyBundle(c.bundle as unknown as ProofBundle, {
+      ...(signaturePolicy ? { signaturePolicy } : {}),
+      ...(o.requireSignatures === true ? { requireSignatures: true } : {}),
       trustedRoot: o.trustedRoot as string | undefined,
       trustedCheckpoint: o.trustedCheckpoint as TrustedCheckpoint | undefined,
       anchorPolicy: policy,

@@ -1,3 +1,9 @@
+import {
+  DUAL_SIG_ALG,
+  ML_DSA_UNSUPPORTED_REASON,
+  mlDsaSupported,
+  verifyDualSignature,
+} from "./dual-signature.ts"
 import { verifyWebAuthnWitness } from "./index.ts"
 import type { AuditLeaf } from "./ledger-leaf.ts"
 import { verifyEmbeddedSignature } from "./ledger-bundle.ts"
@@ -51,10 +57,12 @@ export function verifyAuditSignature(
     return result("not_checked", "Signature algorithm is missing.")
   if (!c.sigAlg || c.sigAlg === "AUTO_APPROVED")
     return result("not_applicable", "No human signature is declared.")
-  if (c.sigAlg !== "ES256" && c.sigAlg !== "WEBAUTHN")
+  if (c.sigAlg !== "ES256" && c.sigAlg !== "WEBAUTHN" && c.sigAlg !== DUAL_SIG_ALG)
     return result("not_checked", "Unsupported signature algorithm.")
   if (!c.signature || !c.signedPayload)
     return result("not_checked", "Signature or signed payload is missing.")
+  // ADR 032: a runtime without ML-DSA reports a dual leaf unchecked, with the reason — never invalid.
+  if (c.sigAlg === DUAL_SIG_ALG && !mlDsaSupported()) return result("not_checked", ML_DSA_UNSUPPORTED_REASON)
   if ((policy || evidencePolicy) && isExecutionEvidenceLeaf(c)) {
     if (c.sigAlg !== "ES256") return result("not_checked", "Evidence statements are signed with ES256 only.")
     if (!evidencePolicy) return result("not_checked", "No caller-trusted key for this evidence source.")
@@ -62,9 +70,13 @@ export function verifyAuditSignature(
     return result(evidence.status, evidence.reason, evidence.trusted)
   }
   // Preserve the legacy ES256 mathematical check, but never mistake an embedded key for trust.
-  if (!policy && c.sigAlg === "ES256") {
+  if (!policy && (c.sigAlg === "ES256" || c.sigAlg === DUAL_SIG_ALG)) {
     if (!c.signerPublicKey) return result("not_checked", "Signer public key is missing.")
-    return verifyEmbeddedSignature(c)
+    const embeddedOk =
+      c.sigAlg === DUAL_SIG_ALG
+        ? verifyDualSignature(c.signerPublicKey, c.signedPayload, c.signature)
+        : verifyEmbeddedSignature(c)
+    return embeddedOk
       ? result("verified", "Signature valid under embedded key; signer identity is not established.")
       : result("invalid", "Signature does not verify.")
   }
@@ -87,24 +99,27 @@ export function verifyAuditSignature(
   )
     return result("not_checked", "WebAuthn authenticatorData or clientDataJSON is missing.")
   for (const key of keys) {
+    // ADR 032: a dual leaf verifies from the Core preimage (`signedPayload` gives M), both halves.
     const valid =
-      c.sigAlg === "ES256"
-        ? verifyEmbeddedSignature({ ...c, signerPublicKey: key })
-        : Buffer.from(key, "base64")[0] !== 0x30 &&
-          verifyWebAuthnWitness(
-            {
-              signedPayload: c.signedPayload,
-              signature: c.signature,
-              publicKey: key,
-              authenticatorData: w.authenticatorData as string,
-              clientDataJSON: w.clientDataJSON as string,
-            },
-            {
-              expectedOrigin: policy?.expectedOrigin ?? "",
-              expectedRpId: policy?.expectedRpId ?? "",
-              requireUserVerification: true,
-            },
-          ).ok
+      c.sigAlg === DUAL_SIG_ALG
+        ? verifyDualSignature(key, c.signedPayload, c.signature)
+        : c.sigAlg === "ES256"
+          ? verifyEmbeddedSignature({ ...c, signerPublicKey: key })
+          : Buffer.from(key, "base64")[0] !== 0x30 &&
+            verifyWebAuthnWitness(
+              {
+                signedPayload: c.signedPayload,
+                signature: c.signature,
+                publicKey: key,
+                authenticatorData: w.authenticatorData as string,
+                clientDataJSON: w.clientDataJSON as string,
+              },
+              {
+                expectedOrigin: policy?.expectedOrigin ?? "",
+                expectedRpId: policy?.expectedRpId ?? "",
+                requireUserVerification: true,
+              },
+            ).ok
     if (valid) return result("verified", "Signature valid under caller-trusted signer key.", true)
   }
   return result("invalid", "Signature or WebAuthn assertion does not verify under caller trust.")

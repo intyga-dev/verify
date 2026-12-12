@@ -9,6 +9,8 @@ export interface PolicyRule {
   excludedSignerDids?: string[]
   /** DIV §4.3.2 "Enrolled approver devices". Absent means false. */
   requireEnrolledDevice?: boolean
+  /** ADR 032: only an `ES256+ML-DSA-65` witness counts. Absent means false. */
+  requirePostQuantum?: boolean
   requireAttestedRequester?: boolean
   allowedIssuers?: string[]
   approverGroupIds?: string[]
@@ -118,6 +120,7 @@ export function lostApprovalConstraints(selected: PolicyRule, other: PolicyRule)
     "requesterCannotApprove",
     "requireAttestedRequester",
     "requireEnrolledDevice",
+    "requirePostQuantum",
   ] as const) {
     if (other[field] && !selected[field]) lost.push(field)
   }
@@ -150,6 +153,7 @@ export function lostApprovalConstraints(selected: PolicyRule, other: PolicyRule)
       selected.requiredApprovals !== other.requiredApprovals ||
       selected.requireHardwareKey !== other.requireHardwareKey ||
       (selected.requireEnrolledDevice ?? false) !== (other.requireEnrolledDevice ?? false) ||
+      (selected.requirePostQuantum ?? false) !== (other.requirePostQuantum ?? false) ||
       selected.requesterCannotApprove !== other.requesterCannotApprove ||
       selected.requireAttestedRequester !== other.requireAttestedRequester ||
       !sameSet(a, b) ||

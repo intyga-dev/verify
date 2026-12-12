@@ -1,4 +1,5 @@
 import crypto from "node:crypto"
+import { exactSpkiKey } from "./dual-signature.ts"
 import {
   verifyAuditSignature,
   uncheckedSignature,
@@ -52,7 +53,7 @@ export const ALGORITHM_REGISTRY = {
   hashAlgorithm: "SHA-256",
   serialization: "RFC8785-JCS",
   merkleVersion: 1,
-  signatureAlgorithms: ["ES256", "WEBAUTHN", "AUTO_APPROVED"],
+  signatureAlgorithms: ["ES256", "ES256+ML-DSA-65", "WEBAUTHN", "AUTO_APPROVED"],
 } as const
 
 export interface AlgorithmRegistry {
@@ -219,11 +220,8 @@ export function verifyEmbeddedSignature(canonical: AuditLeaf): boolean {
   if (canonical.sigAlg !== "ES256") return false
   if (!canonical.signerPublicKey || !canonical.signature || !canonical.signedPayload) return false
   try {
-    const keyObject = crypto.createPublicKey({
-      key: Buffer.from(canonical.signerPublicKey, "base64"),
-      format: "der",
-      type: "spki",
-    })
+    // Exact SPKI: a dual key (ADR 032) must never verify a plain ES256 signature by its P-256 half.
+    const keyObject = exactSpkiKey(Buffer.from(canonical.signerPublicKey, "base64"))
     if (keyObject.asymmetricKeyType !== "ec") return false
     if (keyObject.asymmetricKeyDetails?.namedCurve !== "prime256v1") return false
     const sig = Buffer.from(canonical.signature, "base64")

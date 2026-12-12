@@ -23,6 +23,7 @@ import { hashLeaf, merkleProof, merkleRoot } from "../ledger-merkle.js"
 import { rekorPayloadHashFor } from "../ledger-rekor.js"
 import { buildDewpEvidenceHardening } from "./dewp-evidence-hardening-vectors.js"
 import { buildEnrolledDeviceVectors } from "./enrolled-device-vectors.js"
+import { buildPostQuantumVectors } from "./post-quantum-vectors.js"
 import { buildExecutionEvidenceVectors } from "./execution-evidence-vectors.js"
 import { buildVerifierInputHardening } from "./verifier-input-hardening-vectors.js"
 
@@ -2660,6 +2661,9 @@ const out = {
   // DIV §4.3.2 enrolled approver devices. Self-contained; generate-enrolled-device-vectors.ts
   // regenerates it alone.
   enrolledDevice: buildEnrolledDeviceVectors(),
+  // ADR 032 hybrid post-quantum witnesses. Self-contained; generate-post-quantum-vectors.ts
+  // regenerates it alone (ML-DSA signatures are randomized, so the bytes are fixed fixtures).
+  postQuantum: buildPostQuantumVectors(),
 }
 writeFileSync(
   fileURLToPath(new URL("../../vectors/verifier-parity-vectors.json", import.meta.url)),

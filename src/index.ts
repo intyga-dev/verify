@@ -8,6 +8,15 @@
 // mobile wallet, or signatures won't verify. Do not "tidy" the JSON shapes.
 
 import crypto from "node:crypto"
+import {
+  DUAL_SIG_ALG,
+  dualKeyP256Point,
+  exactSpkiKey,
+  ML_DSA_UNSUPPORTED_REASON,
+  mlDsaSupported,
+  parseDualPublicKey,
+  verifyDualSignature,
+} from "./dual-signature.ts"
 
 /**
  * A DIV Proof Envelope — a verifiable proof of what the human approved, returned once a challenge is
@@ -35,7 +44,7 @@ export interface ApprovalReceipt {
   signerDid?: string | null
   signerPublicKey?: string | null // base64 SPKI or base64 COSE public key
   signature?: string | null // base64 signature over canonicalPayload
-  sigAlg?: string | null // "ES256" | "WEBAUTHN" | "AUTO_APPROVED"
+  sigAlg?: string | null // "ES256" | "ES256+ML-DSA-65" | "WEBAUTHN" | "AUTO_APPROVED"
   authenticatorData?: string | null // base64url (WEBAUTHN only)
   clientDataJSON?: string | null // base64url (WEBAUTHN only)
   // Who REQUESTED the action. Present here so a relying party can recompute the signed bytes and,
@@ -47,9 +56,9 @@ export interface ApprovalReceipt {
 /** One approver's signature over the canonical payload. */
 export interface ApprovalWitness {
   signerDid: string
-  signerPublicKey: string // base64 SPKI (ES256) or base64 COSE (WEBAUTHN)
+  signerPublicKey: string // base64 SPKI (ES256), 2065-byte dual key (ES256+ML-DSA-65) or COSE (WEBAUTHN)
   signature: string
-  sigAlg?: string | null // "ES256" | "WEBAUTHN"
+  sigAlg?: string | null // "ES256" | "ES256+ML-DSA-65" | "WEBAUTHN"
   authenticatorData?: string | null // base64url (WEBAUTHN only)
   clientDataJSON?: string | null // base64url (WEBAUTHN only)
 }
@@ -503,6 +512,11 @@ export interface ApprovalRequirementAttestation {
    * Only an ES256 witness under one of the caller's `expected.enrolledDeviceKeys` counts toward it.
    */
   requireEnrolledDevice?: boolean
+  /**
+   * ADR 032 / DIV §4.3.2 "Post-quantum witnesses": present only as the literal `true`. Mirrors
+   * mcp-schemas. Only an `ES256+ML-DSA-65` witness counts toward the quorum under it.
+   */
+  requirePostQuantum?: boolean
 }
 
 /**
@@ -689,6 +703,7 @@ function commonSignedFields(
         ? { excludedSignerDids: [...new Set(requirement.excludedSignerDids)].sort() }
         : {}),
       ...enrolledDeviceField(requirement, ordinary),
+      ...postQuantumField(requirement, ordinary),
       signerClass: requirement.signerClass,
     },
   }
@@ -706,6 +721,55 @@ function enrolledDeviceField(
   if (requirement.requireHardwareKey || requirement.allowedAaguids.length > 0)
     throw new NonCanonicalValue(ENROLLED_DEVICE_WITH_HARDWARE_REASON)
   return { requireEnrolledDevice: true }
+}
+
+/** The optional `requirePostQuantum` member, or nothing. Mirrors mcp-schemas' builder exactly. */
+function postQuantumField(
+  requirement: ApprovalRequirementAttestation,
+  ordinary: boolean,
+): Record<string, never> | { requirePostQuantum: true } {
+  const value: unknown = requirement.requirePostQuantum
+  if (value === undefined || value === false) return {}
+  if (value !== true) throw new NonCanonicalValue("requirePostQuantum must be a boolean")
+  if (!ordinary) throw new NonCanonicalValue(POST_QUANTUM_ORDINARY_ONLY_REASON)
+  if (requirement.requireHardwareKey || requirement.allowedAaguids.length > 0)
+    throw new NonCanonicalValue(POST_QUANTUM_WITH_HARDWARE_REASON)
+  return { requirePostQuantum: true }
+}
+
+/** ADR 032 / DIV §5 step 3f reasons. Identical text in every port (pinned by verifier-parity-vectors.json). */
+export const POST_QUANTUM_MALFORMED_REASON =
+  "requirement.requirePostQuantum must be omitted or true (DIV §4.3.2)"
+export const POST_QUANTUM_ORDINARY_ONLY_REASON =
+  "requirePostQuantum is defined only for ordinary approval intents (DIV §4.3.2)"
+export const POST_QUANTUM_WITH_HARDWARE_REASON =
+  "requirePostQuantum cannot be combined with requireHardwareKey or allowedAaguids (DIV §4.3.2)"
+
+/**
+ * DIV §5 step 3f (ADR 032), the `requirePostQuantum` twin of `enrolledDeviceStructureProblem`:
+ * absent, or exactly `true` on an ordinary intent with no WebAuthn hardware requirement. Checked in
+ * this order — value, payload kind, hardware combination — after step 3e and before step 3d.
+ */
+function postQuantumStructureProblem(
+  requirement: Partial<ApprovalRequirementAttestation>,
+  ordinary: boolean,
+): string | null {
+  if (!Object.hasOwn(requirement, "requirePostQuantum")) return null
+  if (requirement.requirePostQuantum !== true) return POST_QUANTUM_MALFORMED_REASON
+  if (!ordinary) return POST_QUANTUM_ORDINARY_ONLY_REASON
+  if (requiresHardwareCredential(requirement)) return POST_QUANTUM_WITH_HARDWARE_REASON
+  return null
+}
+
+/** DIV §5 steps 3e then 3f: the enrolled-device and post-quantum structural checks, in that order. */
+function signedFlagStructureProblem(
+  requirement: Partial<ApprovalRequirementAttestation>,
+  ordinary: boolean,
+): string | null {
+  return (
+    enrolledDeviceStructureProblem(requirement, ordinary) ??
+    postQuantumStructureProblem(requirement, ordinary)
+  )
 }
 
 /** DIV §5 step 3e reasons. Identical text in every port (pinned by verifier-parity-vectors.json). */
@@ -748,7 +812,7 @@ function enrolledDeviceFingerprints(expected: { enrolledDeviceKeys?: unknown }):
   if (!Array.isArray(keys) || keys.some((k) => typeof k !== "string" || k.length === 0))
     return ENROLLED_DEVICE_KEYS_MALFORMED_REASON
   if (keys.length === 0) return ENROLLED_DEVICE_KEYS_REQUIRED_REASON
-  return new Set(keys.map((k: string) => signingKeyIdentity(k)))
+  return new Set(keys.map((k: string) => enrolledKeyIdentity(k)))
 }
 
 /** Select v1 or tenant-bound v2 while preserving the opaque tenant identifier exactly. */
@@ -934,11 +998,9 @@ export function verificationCode(canonical: string): string {
 /** Verify a raw ECDSA P-256 signature (base64, DER or IEEE-P1363) over `payload` against an SPKI key. */
 export function verifyEcdsaP256(publicKeyB64: string, payload: string, signatureB64: string): boolean {
   try {
-    const keyObject = crypto.createPublicKey({
-      key: Buffer.from(publicKeyB64, "base64"),
-      format: "der",
-      type: "spki",
-    })
+    // Exact SPKI: Node tolerates trailing DER bytes, which would let a 2065-byte dual key verify a
+    // plain ES256 signature by its P-256 component (ADR 032 forbids that).
+    const keyObject = exactSpkiKey(Buffer.from(publicKeyB64, "base64"))
     // Pin the key to EC / P-256. createPublicKey happily accepts RSA, Ed25519 or P-521 SPKI, and
     // crypto.verify would then verify under THAT algorithm while the receipt is labelled ES256. The
     // key is chosen by whoever enrolled the wallet, so the label must be enforced, not trusted.
@@ -1042,6 +1104,8 @@ export interface RequirementFloor {
   requireHardwareKey?: boolean
   /** When true, the signed requirement must also demand an enrolled approver device. Defaults to false. */
   requireEnrolledDevice?: boolean
+  /** When true, the signed requirement must also demand a post-quantum witness (ADR 032). Defaults to false. */
+  requirePostQuantum?: boolean
   /** Presence requires a signed exclusion set covering every supplied DID (even an empty floor). */
   excludedSignerDids?: string[]
 }
@@ -1065,6 +1129,7 @@ function requirementFloorProblem(
     (floor.requesterCannotApprove !== undefined && typeof floor.requesterCannotApprove !== "boolean") ||
     (floor.requireHardwareKey !== undefined && typeof floor.requireHardwareKey !== "boolean") ||
     (floor.requireEnrolledDevice !== undefined && typeof floor.requireEnrolledDevice !== "boolean") ||
+    (floor.requirePostQuantum !== undefined && typeof floor.requirePostQuantum !== "boolean") ||
     (floor.excludedSignerDids !== undefined && !validSignerExclusions(floor.excludedSignerDids))
   )
     return "expected.requirement is malformed: requiredApprovals must be an integer of at least 1 and the flags booleans"
@@ -1083,6 +1148,8 @@ function requirementFloorProblem(
     return `${WEAKER_REQUIREMENT_REASON}: it does not require a hardware key (DIV §5 step 3d)`
   if (floor.requireEnrolledDevice === true && signed.requireEnrolledDevice !== true)
     return `${WEAKER_REQUIREMENT_REASON}: it does not require an enrolled approver device (DIV §5 step 3d)`
+  if (floor.requirePostQuantum === true && signed.requirePostQuantum !== true)
+    return `${WEAKER_REQUIREMENT_REASON}: it does not require a post-quantum witness (DIV §5 step 3d)`
   return null
 }
 
@@ -1378,7 +1445,20 @@ function candidateKeys(
  * otherwise by decoded bytes. Padded/unpadded and base64/base64url spellings also match.
  * Records the key when it is free; returns the refusal reason when it is not.
  */
+/**
+ * The distinct-key identity of a key string (DIV §4.4.6, ADR 032): the P-256 point for an SPKI, a
+ * COSE_Key or a dual key's P-256 component, so encodings of one key — and a dual key and its P-256
+ * component, or two dual keys sharing one — compare equal; otherwise the decoded bytes. For
+ * duplicate and aliasing checks only, never a trust decision.
+ */
+export function signingKeyAliasIdentity(key: string): string {
+  return signingKeyIdentity(key)
+}
+
 function signingKeyIdentity(key: string): string {
+  // ADR 032: for distinct-key counting a dual key and its P-256 component are the SAME key.
+  const dualPoint = dualKeyP256Point(key)
+  if (dualPoint) return `p256:${dualPoint.x}:${dualPoint.y}`
   const decoded = Buffer.from(key, "base64")
   let fingerprint = decoded.toString("hex")
   try {
@@ -1397,6 +1477,18 @@ function signingKeyIdentity(key: string): string {
     // Invalid or unsupported encodings remain byte-fingerprinted; signature verification fails closed.
   }
   return fingerprint
+}
+
+/**
+ * Exact key identity for the enrolled-device list (DIV §4.3.2, ADR 032). Unlike `signingKeyIdentity`
+ * it does NOT alias a dual key with its P-256 component: an enrolled dual key matches only a witness
+ * verified under that dual key, and an enrolled P-256 key only a witness verified under P-256.
+ */
+function enrolledKeyIdentity(key: string): string {
+  if (parseDualPublicKey(key)) {
+    return `dual:${crypto.createHash("sha256").update(Buffer.from(key, "base64")).digest("hex")}`
+  }
+  return signingKeyIdentity(key)
 }
 
 function excludedIdentityDids(
@@ -1459,6 +1551,18 @@ function verifyWitness(
   // DIV §4.4.2: legacy missing/unknown labels use ES256; AUTO_APPROVED never does.
   if (witness.sigAlg === "AUTO_APPROVED" || (witness.sigAlg != null && typeof witness.sigAlg !== "string")) {
     return { ok: false, reason: "unsupported witness signature algorithm" }
+  }
+  // ADR 032: the dual label is recognised, so it is verified as dual or refused — never retried as
+  // ES256. A trusted P-256-only key fails the dual layout check, and (below) a trusted dual key
+  // never verifies a plain ES256 witness.
+  if (witness.sigAlg === DUAL_SIG_ALG) {
+    if (!mlDsaSupported()) return { ok: false, reason: ML_DSA_UNSUPPORTED_REASON }
+    return verifyDualSignature(trustedKey, canonicalPayload, witness.signature)
+      ? { ok: true }
+      : {
+          ok: false,
+          reason: "ES256+ML-DSA-65 dual signature does not verify against the trusted signer key",
+        }
   }
   if (witness.sigAlg !== "WEBAUTHN") {
     return verifyEcdsaP256(trustedKey, canonicalPayload, witness.signature)
@@ -1700,7 +1804,7 @@ export function verifyWebAuthnWitness(
 /** A caller-supplied P-256 credential key: DER SPKI (a SEQUENCE, 0x30) or a COSE_Key (a CBOR map). */
 function webAuthnPublicKey(der: Buffer): crypto.KeyObject {
   if (der[0] !== 0x30) return coseKeyObject(der)
-  const key = crypto.createPublicKey({ key: der, format: "der", type: "spki" })
+  const key = exactSpkiKey(der)
   if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1")
     throw new Error("public key is not a P-256 key")
   return key
@@ -1935,9 +2039,9 @@ export function verifyApprovalReceipt(
   if (!isValidQuorum(requirement.requiredApprovals)) return { ok: false, reason: INVALID_QUORUM_REASON }
   const signerClass = parseSignerClass(requirement, receipt.requester)
   if (!signerClass.ok) return { ok: false, reason: signerClass.reason }
-  // DIV §5 step 3e, structural half: an offline intent cannot carry requireEnrolledDevice, and an
-  // ordinary one carries it only as `true` without a hardware requirement.
-  const deviceStructure = enrolledDeviceStructureProblem(requirement, !offline)
+  // DIV §5 steps 3e/3f, structural half: an offline intent cannot carry requireEnrolledDevice or
+  // requirePostQuantum, and an ordinary one carries each only as `true` without a hardware requirement.
+  const deviceStructure = signedFlagStructureProblem(requirement, !offline)
   if (deviceStructure) return { ok: false, reason: deviceStructure }
   // DIV §5 step 3d: the signed requirement is authored by the signers, so it is compared against the
   // caller's own policy BEFORE anything is counted toward it.
@@ -2064,6 +2168,7 @@ export function verifyApprovalReceipt(
         ? { excludedSignerDids: requirement.excludedSignerDids }
         : {}),
       ...(requirement.requireEnrolledDevice === true ? { requireEnrolledDevice: true } : {}),
+      ...(requirement.requirePostQuantum === true ? { requirePostQuantum: true } : {}),
       signerClass: signerClass.signerClass,
     },
     nonce: parseNonce(receipt.canonicalPayload),
@@ -2223,11 +2328,19 @@ export function verifyApprovalReceipt(
       failures.push(synced)
       continue
     }
-    // DIV §5 step 7: under requireEnrolledDevice only an ES256 witness under one of the caller's
-    // enrolled device keys counts. The key compared is the TRUSTED one it verified under.
+    // ADR 032 (DIV §5 step 7 analogue): under requirePostQuantum only a verified dual witness counts.
+    if (requirement.requirePostQuantum === true && witness.sigAlg !== DUAL_SIG_ALG) {
+      failures.push(
+        `signer ${witness.signerDid} did not sign with an ES256+ML-DSA-65 witness, but the signed policy requires a post-quantum witness`,
+      )
+      continue
+    }
+    // DIV §5 step 7: under requireEnrolledDevice only an ES256 (or dual) witness under one of the
+    // caller's enrolled device keys counts. The key compared is the TRUSTED one it verified under,
+    // by exact identity: a dual key and its P-256 component are different enrolled keys.
     if (
       enrolledDevices !== null &&
-      (witness.sigAlg === "WEBAUTHN" || !enrolledDevices.has(signingKeyIdentity(matchedKey)))
+      (witness.sigAlg === "WEBAUTHN" || !enrolledDevices.has(enrolledKeyIdentity(matchedKey)))
     ) {
       failures.push(
         `signer ${witness.signerDid} did not sign with an enrolled approver device key, but the signed policy requires one`,
@@ -2625,8 +2738,8 @@ export function verifyDelegation(
   if (!isValidQuorum(requirement.requiredApprovals)) return { ok: false, reason: INVALID_QUORUM_REASON }
   const signerClass = parseSignerClass(requirement, receipt.requester)
   if (!signerClass.ok) return { ok: false, reason: signerClass.reason }
-  // DIV §5 step 3e: this payload kind can never carry requireEnrolledDevice.
-  const deviceStructure = enrolledDeviceStructureProblem(requirement, false)
+  // DIV §5 steps 3e/3f: this payload kind can never carry requireEnrolledDevice or requirePostQuantum.
+  const deviceStructure = signedFlagStructureProblem(requirement, false)
   if (deviceStructure) return { ok: false, reason: deviceStructure }
   const weaker = requirementFloorProblem(requirement, expected.requirement)
   if (weaker) return { ok: false, reason: weaker }
@@ -2927,8 +3040,8 @@ export function verifyAgentAuthority(
   if (!isValidQuorum(requirement.requiredApprovals)) return { ok: false, reason: INVALID_QUORUM_REASON }
   const signerClass = parseSignerClass(requirement, receipt.requester)
   if (!signerClass.ok) return { ok: false, reason: signerClass.reason }
-  // DIV §5 step 3e: this payload kind can never carry requireEnrolledDevice.
-  const deviceStructure = enrolledDeviceStructureProblem(requirement, false)
+  // DIV §5 steps 3e/3f: this payload kind can never carry requireEnrolledDevice or requirePostQuantum.
+  const deviceStructure = signedFlagStructureProblem(requirement, false)
   if (deviceStructure) return { ok: false, reason: deviceStructure }
   const weaker = requirementFloorProblem(requirement, expected.requirement)
   if (weaker) return { ok: false, reason: weaker }
@@ -3421,3 +3534,26 @@ export {
   parseSignedPayload,
   verifyEvidenceSignature,
 } from "./ledger-execution.ts"
+
+// ADR 032 hybrid post-quantum witnesses (DIV §4.4.2a). node:crypto only.
+export {
+  DUAL_PUBLIC_KEY_LENGTH,
+  DUAL_SIG_ALG,
+  DUAL_SIG_TAG,
+  DUAL_SIGNATURE_LENGTH,
+  type DualPublicKeyParts,
+  dualSignatureMessage,
+  encodeDualPublicKey,
+  isDualPublicKey,
+  ML_DSA_65,
+  ML_DSA_65_SIGNATURE_LENGTH,
+  ML_DSA_65_SPKI_LENGTH,
+  ML_DSA_65_SPKI_PREFIX_HEX,
+  ML_DSA_UNSUPPORTED_REASON,
+  mlDsaSupported,
+  P256_SPKI_LENGTH,
+  P256_SPKI_PREFIX_HEX,
+  parseDualPublicKey,
+  signDual,
+  verifyDualSignature,
+} from "./dual-signature.ts"

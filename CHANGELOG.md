@@ -3,6 +3,42 @@
 All notable changes to `@intyga/verify` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [2.5.0]
+
+- DIV 1.4.0 / DEWP 1.2.0 hybrid post-quantum witnesses (ADR 032, specification edition 1.5.0),
+  pinned by the shared `postQuantum` section of `verifier-parity-vectors.json` and two new
+  `intentPayloads` in `canonical-vectors.json`. Every existing receipt, leaf and vector verifies
+  exactly as before.
+  - `sigAlg` `ES256+ML-DSA-65` (DIV §4.4.2a): a 2065-byte dual key (P-256 SPKI ‖ ML-DSA-65 SPKI) and
+    a 3373-byte signature (P1363 ECDSA ‖ pure ML-DSA-65 with an empty context), both halves over
+    `"INTYGA-DUAL-SIG-V1:ES256+ML-DSA-65"` ‖ 0x00 ‖ payload and both required. The label is
+    case-sensitive and verified as dual or refused, never retried as ES256. New exports:
+    `DUAL_SIG_ALG`, `DUAL_SIG_TAG`, `dualSignatureMessage`, `encodeDualPublicKey`,
+    `isDualPublicKey`, `parseDualPublicKey`, `verifyDualSignature`, `signDual`, `mlDsaSupported`,
+    `ML_DSA_UNSUPPORTED_REASON` and the length/prefix constants.
+  - `requirement.requirePostQuantum` (literal `true`, ordinary intents only, never with a hardware
+    requirement; DIV §5 step 3f after 3e and before the 3d floor). Under it only a verified
+    `ES256+ML-DSA-65` witness counts. `RequirementFloor` accepts `requirePostQuantum`. Refusal texts
+    `POST_QUANTUM_MALFORMED_REASON`, `POST_QUANTUM_ORDINARY_ONLY_REASON`,
+    `POST_QUANTUM_WITH_HARDWARE_REASON`. The approval-rule helpers carry and compare the field like
+    `requireEnrolledDevice`.
+  - Key identity (DIV §4.4.6): a trusted dual key never verifies a plain ES256 witness by its P-256
+    half; quorum and duplicate checks treat a dual key and its P-256 component as one key
+    (`signingKeyAliasIdentity`); enrolled-device matching stays exact.
+  - DEWP: `ES256+ML-DSA-65` leaves verify from `signedPayload` under the embedded or a
+    caller-trusted key; `ML-DSA-65` anchors (pure, empty context, raw 32-byte digest, exact 1974-byte
+    SPKI, 3309-byte signature; `ANCHOR_ALGORITHMS`); the anchor policy's `requiredAlgorithms` (each
+    listed algorithm needs at least one counted anchor; an unknown entry refuses).
+- Exact-SPKI tightening: every ES256 key import now refuses an SPKI with trailing bytes, which
+  `node:crypto` tolerated. An ES256 key that carried trailing bytes no longer verifies.
+- ML-DSA-65 comes from `node:crypto` on Node 24.8 or later. On an older runtime every dual witness,
+  `ML-DSA-65` anchor and `ML-DSA-65` `requiredAlgorithms` entry is refused with a stated reason, and a
+  dual DEWP leaf is `not_checked` with that reason — never skipped, never counted. `engines` is
+  unchanged.
+- Compatibility: verifiers before 2.5.0 refuse dual witnesses, and report dual DEWP leaves as
+  `not_checked` (which fails `requireSignatures`). Upgrade before relying on receipts or bundles that
+  carry them.
+
 ## [2.4.0]
 
 - Malformed witnesses are a refusal, never an exception (audit A-04, 6 Nov 2026). `signatures` that

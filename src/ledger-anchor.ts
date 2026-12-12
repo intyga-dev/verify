@@ -1,4 +1,5 @@
 import crypto from "node:crypto"
+import { mlDsaSupported } from "./dual-signature.ts"
 import { verifyRfc3161Anchor, type Rfc3161Trust } from "./ledger-rfc3161.ts"
 import { parseRekorEvidence, verifyRekorAnchor } from "./ledger-rekor.ts"
 
@@ -28,7 +29,7 @@ export interface AnchorInput {
   dailyRoot: string // 64-char lowercase hex
   timestamp: string // ISO 8601 UTC, the checkpoint's own claimed commit time (DEWP §4.3 format)
   issuer: string // HTTPS URI or DID of the anchor provider
-  algorithm: "ES256" | "Ed25519" | "RSA-PSS"
+  algorithm: "ES256" | "Ed25519" | "RSA-PSS" | "ML-DSA-65"
   /** First global `seq` the checkpoint commits (stringified integer). */
   seqStart: string
   /** Last global `seq` the checkpoint commits (stringified integer). */
@@ -81,6 +82,12 @@ export function anchorDigestHex(a: AnchorInput): string {
  */
 export function signAnchor(a: AnchorInput, privateKey: crypto.KeyObject): string {
   const digest = anchorDigest(a)
+  // ML-DSA-65 (ADR 032): pure ML-DSA, EMPTY context, over the raw 32-byte digest — like Ed25519.
+  if (a.algorithm === "ML-DSA-65") {
+    if (privateKey.asymmetricKeyType !== "ml-dsa-65")
+      throw new Error("ML-DSA-65 anchor needs an ML-DSA-65 key")
+    return crypto.sign(null, digest, privateKey).toString("base64")
+  }
   if (a.algorithm === "Ed25519") return crypto.sign(null, digest, privateKey).toString("base64")
   if (a.algorithm === "RSA-PSS") {
     // Salt length = hash length (32), the only one verifiers accept (DEWP §5.2). Node's default for
@@ -106,6 +113,13 @@ export function verifyAnchorSignature(anchor: SignedAnchor, publicKey: crypto.Ke
     if (!isWellFormedAnchor(anchor)) return false
     const digest = anchorDigest(anchor)
     const sig = Buffer.from(anchor.signature, "base64")
+    if (anchor.algorithm === "ML-DSA-65") {
+      // Pure ML-DSA-65, empty context, over the raw digest; the key is pinned to ML-DSA-65 so another
+      // ML-DSA parameter set (or any other key type) can never verify under this label.
+      if (publicKey.asymmetricKeyType !== "ml-dsa-65") return false
+      if (sig.length !== ML_DSA_65_ANCHOR_SIGNATURE_LENGTH) return false
+      return crypto.verify(null, digest, publicKey, sig)
+    }
     if (anchor.algorithm === "Ed25519") {
       if (publicKey.asymmetricKeyType !== "ed25519") return false
       return crypto.verify(null, digest, publicKey, sig)
@@ -148,7 +162,10 @@ const DEWP_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
  * whatever scheme a fallthrough happens to pick. External anchors (Rekor, RFC 3161) carry the
  * producer's own anchor algorithm, so the same registry applies to every kind.
  */
-export const ANCHOR_ALGORITHMS: readonly string[] = ["ES256", "Ed25519", "RSA-PSS"]
+export const ANCHOR_ALGORITHMS: readonly string[] = ["ES256", "Ed25519", "RSA-PSS", "ML-DSA-65"]
+
+/** ML-DSA-65 (FIPS 204) signature size in bytes; an anchor signature of any other length is refused. */
+export const ML_DSA_65_ANCHOR_SIGNATURE_LENGTH = 3309
 
 /**
  * An anchor whose seven signed fields have the shapes §5.2 requires. Anything else is refused before a
@@ -238,6 +255,13 @@ export interface AnchorPolicy {
    * outside [-ANCHOR_CLOCK_SKEW_SECONDS, this] does not count toward quorum.
    */
   maxAnchorLagSeconds?: number
+  /**
+   * ADR 032 / DEWP §5.3: for each listed algorithm, at least one anchor that COUNTS toward the quorum
+   * (same root, same position and time rules) must carry it. Only DEWP-signed (SELF) anchors satisfy
+   * it — their signature is checked under the labelled algorithm, whereas an external witness's label
+   * is the producer's claim. An algorithm this verifier does not know refuses the whole quorum.
+   */
+  requiredAlgorithms?: string[]
 }
 
 /** Resolve the verifying public key for an anchor (by issuer/keyId). Returns null when unknown. */
@@ -349,6 +373,30 @@ export function verifyAnchorQuorum(
     const key = resolveKey(a)
     return { ok: key !== null && verifyAnchorSignature(a, key) }
   }
+  // Validate the caller's algorithm requirement first: a malformed or unknown entry must refuse, never
+  // be read as "no requirement".
+  const required = policy.requiredAlgorithms
+  if (required !== undefined) {
+    if (!Array.isArray(required) || required.some((alg) => typeof alg !== "string"))
+      return {
+        ok: false,
+        verifiedIssuers: [],
+        divergence: false,
+        reason: "anchor policy requiredAlgorithms must be an array of algorithm names",
+        witnessTimes: {},
+      }
+    const unknown = required.find(
+      (alg) => !ANCHOR_ALGORITHMS.includes(alg) || (alg === "ML-DSA-65" && !mlDsaSupported()),
+    )
+    if (unknown !== undefined)
+      return {
+        ok: false,
+        verifiedIssuers: [],
+        divergence: false,
+        reason: `anchor policy requires algorithm ${JSON.stringify(unknown)}, which this verifier does not support`,
+        witnessTimes: {},
+      }
+  }
   const maxLagMs = (policy.maxAnchorLagSeconds ?? DEFAULT_MAX_ANCHOR_LAG_SECONDS) * 1000
   const skewMs = ANCHOR_CLOCK_SKEW_SECONDS * 1000
   /** Signed lag of an external witness behind the anchor's claimed time, in ms. */
@@ -397,6 +445,8 @@ export function verifyAnchorQuorum(
     }
   }
   const verifiedIssuers = new Set<string>()
+  /** Algorithms of counted SELF anchors, for `requiredAlgorithms`. */
+  const countedAlgorithms = new Set<string>()
   const witnessTimes: Record<string, number> = {}
   const notes: string[] = []
   let rfc3161Present = 0
@@ -435,6 +485,7 @@ export function verifyAnchorQuorum(
       }
     }
     verifiedIssuers.add(a.issuer)
+    if (a.kind == null || a.kind === "SELF") countedAlgorithms.add(a.algorithm)
   }
   if (rfc3161Present > 0) {
     notes.push(
@@ -448,11 +499,19 @@ export function verifyAnchorQuorum(
     policy.quorum === "ALL_MUST_AGREE"
       ? Math.max(policy.requiredAnchors, trustedPresent)
       : policy.requiredAnchors
+  const missingAlgorithms = [...new Set((required ?? []).filter((alg) => !countedAlgorithms.has(alg)))]
+  const missingAlgorithm = missingAlgorithms.length > 0 ? missingAlgorithms.join(", ") : undefined
+  const quorumMet = count >= need && count >= 1
   return {
-    ok: count >= need && count >= 1,
+    ok: quorumMet && missingAlgorithm === undefined,
     verifiedIssuers: [...verifiedIssuers],
     divergence: false,
-    reason: count >= need ? undefined : `anchor quorum not met (${count}/${need})`,
+    reason:
+      count < need
+        ? `anchor quorum not met (${count}/${need})`
+        : quorumMet && missingAlgorithm !== undefined
+          ? `no counted anchor carries required algorithm(s) ${missingAlgorithm}`
+          : undefined,
     ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
     witnessTimes,
   }

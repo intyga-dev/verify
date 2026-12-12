@@ -226,6 +226,17 @@ limits: [`verify-go`](https://github.com/intyga-dev/verify-go), [`verify-rust`](
 
 Requires Node ≥18 (`node:crypto`).
 
+### Hybrid ES256+ML-DSA-65 witnesses (ADR 032)
+
+A witness with `sigAlg` `ES256+ML-DSA-65` (DIV §4.4.2a) is verified as a dual signature — ECDSA P-256
+and pure ML-DSA-65 over one domain-tagged message, both halves required — or refused; it is never
+retried as plain ES256, and a trusted dual key never verifies a plain ES256 witness. A signed
+`requirement.requirePostQuantum: true` (and the same field in your requirement floor) counts only such
+witnesses. DEWP leaves with that `sigAlg`, `ML-DSA-65` anchors and the anchor policy's
+`requiredAlgorithms` are supported too. ML-DSA-65 comes from `node:crypto` on **Node 24.8 or later**;
+on an older runtime every dual witness and ML-DSA-65 anchor is refused with a stated reason, never
+skipped or counted (`mlDsaSupported()` tells you which case you are in).
+
 Apache-2.0 licensed — see [`LICENSE`](./LICENSE).
 
 ## RFC 3161 timestamps
