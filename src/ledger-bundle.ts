@@ -160,11 +160,7 @@ export interface VerificationProperties {
 
 /** DEWP summary verification level, derived from the four properties (docs/DEWP.md §7.1). */
 export type VerificationLevel =
-  | "INVALID"
-  | "COMMITMENT_VERIFIED"
-  | "CONTENT_VERIFIED"
-  | "SIGNATURE_VERIFIED"
-  | "FULLY_VERIFIED"
+  "INVALID" | "COMMITMENT_VERIFIED" | "CONTENT_VERIFIED" | "SIGNATURE_VERIFIED" | "FULLY_VERIFIED"
 
 export interface BundleVerification {
   signature: AuditSignatureCheck
