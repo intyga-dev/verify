@@ -128,6 +128,11 @@ export interface ExecutionNonceReport {
   /** Trusted, bound `contradicted` statements sampled after the effective deadline (§4.7.4). */
   lateContradiction: string[]
   /**
+   * Trusted, bound `confirmed` statements sampled after the effective deadline (§4.7.4). They never
+   * change the status, extend the window or satisfy a policy that requires confirmation.
+   */
+  lateConfirmation: string[]
+  /**
    * Bound, in-window or late `contradicted` statements whose signature verified under a caller-provisioned
    * key that did not establish trust — its validity could not be placed in time, or the record lay
    * outside it (§4.7.4, §4.7.5). They cannot decide the status; they are never silent.
@@ -148,6 +153,8 @@ export interface ExecutionVerification {
   notReported: string[]
   /** Nonces with a late contradiction — the alert that most needs escalation (§4.7.4). */
   lateContradicted: string[]
+  /** Nonces with a late confirmation: the effect was observed, but outside the window (§4.7.4). */
+  lateConfirmed: string[]
   /** Nonces with a contradiction under a provisioned key that established no trust (§4.7.4). */
   untrustedContradicted: string[]
   /** Nonces whose Dispatch Records disagree (§4.7.4). */
@@ -639,6 +646,7 @@ export function evaluateExecutionEvidence(
   /** Per nonce: the governing Dispatch Record of its bound statements (first seen). */
   const governingByNonce = new Map<string, Dispatch>()
   const lateContradictions = new Map<string, string[]>()
+  const lateConfirmations = new Map<string, string[]>()
   const untrustedContradictions = new Map<string, string[]>()
   const continuityRecords = new Map<string, Array<{ sequence: number; bytes: string }>>()
   for (const { seq, leaf } of entries) {
@@ -708,11 +716,11 @@ export function evaluateExecutionEvidence(
             status: "stale",
             reason: withNote("Sampled after the dispatch evidence window (late).", note),
           }
-          if (trusted && statement.verdict === "contradicted")
-            lateContradictions.set(statement.approval.nonce, [
-              ...(lateContradictions.get(statement.approval.nonce) ?? []),
-              seq,
-            ])
+          if (trusted) {
+            // Both verdicts are findings of their own (§4.7.4); neither is counted by the status.
+            const late = statement.verdict === "contradicted" ? lateContradictions : lateConfirmations
+            late.set(statement.approval.nonce, [...(late.get(statement.approval.nonce) ?? []), seq])
+          }
         } else {
           check = {
             ...base,
@@ -737,6 +745,7 @@ export function evaluateExecutionEvidence(
     pending: [],
     notReported: [],
     lateContradicted: [],
+    lateConfirmed: [],
     untrustedContradicted: [],
     dispatchConflicts: [],
     sources: continuity(continuityRecords),
@@ -758,6 +767,7 @@ export function evaluateExecutionEvidence(
             : "pending"
     const conflict = new Set(all.map((d) => d.payloadSha256)).size > 1 ? all.map((d) => d.seq) : []
     const late = lateContradictions.get(nonce) ?? []
+    const lateConfirmation = lateConfirmations.get(nonce) ?? []
     const untrusted = untrustedContradictions.get(nonce) ?? []
     result.byNonce[nonce] = {
       status,
@@ -767,6 +777,7 @@ export function evaluateExecutionEvidence(
       windowCapped: deadline?.capped ?? false,
       dispatchConflict: conflict,
       lateContradiction: late,
+      lateConfirmation,
       untrustedContradiction: untrusted,
       evidenceSeqs: evidenceSeqs.get(nonce) ?? [],
     }
@@ -775,6 +786,7 @@ export function evaluateExecutionEvidence(
     if (conflict.length > 0) result.dispatchConflicts.push(nonce)
     if (untrusted.length > 0) result.untrustedContradicted.push(nonce)
     if (late.length > 0) result.lateContradicted.push(nonce)
+    if (lateConfirmation.length > 0) result.lateConfirmed.push(nonce)
   }
   return result
 }

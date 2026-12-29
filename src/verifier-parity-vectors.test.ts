@@ -423,6 +423,7 @@ test("shared DEWP §4.7 execution-evidence vectors (own keys)", () => {
       checks: Obj[]
       findings?: {
         lateContradicted?: string[]
+        lateConfirmed?: string[]
         untrustedContradicted?: string[]
         dispatchConflicts?: string[]
         windowCapped?: Record<string, boolean>
@@ -442,6 +443,8 @@ test("shared DEWP §4.7 execution-evidence vectors (own keys)", () => {
     const f = expected.findings
     if (f?.lateContradicted)
       assert.deepEqual(result.execution.lateContradicted, f.lateContradicted, `${c.name}: late`)
+    if (f?.lateConfirmed)
+      assert.deepEqual(result.execution.lateConfirmed, f.lateConfirmed, `${c.name}: late confirmation`)
     if (f?.untrustedContradicted)
       assert.deepEqual(
         result.execution.untrustedContradicted,

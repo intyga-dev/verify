@@ -3,6 +3,17 @@
 All notable changes to `@intyga/verify` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## [2.6.0]
+
+- DEWP 1.3.0 **late confirmation** (§4.7.4, specification edition 1.6.0): a trusted, bound `confirmed`
+  statement sampled after the effective deadline is now reported as `lateConfirmation`
+  (per nonce) and `lateConfirmed` (the nonces). The statement's own
+  check is still `stale` and the nonce's status is unchanged: the finding never confirms, never
+  extends the window and never permits another execution. Under the policy that requires confirmation
+  it does not satisfy the policy, and it does not fail a nonce an in-window statement confirmed.
+- Pinned by five new `executionEvidence` cases and the `lateConfirmed` finding in
+  `verifier-parity-vectors.json`. Every existing case keeps its status, checks and acceptance result.
+
 ## [2.5.0]
 
 - DIV 1.4.0 / DEWP 1.2.0 hybrid post-quantum witnesses (ADR 032, specification edition 1.5.0),

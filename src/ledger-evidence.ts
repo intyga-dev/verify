@@ -925,6 +925,8 @@ export function verifyEvidenceBundle(
     if (nonces.length === 0)
       failed.push({ seq: "-", reason: "Required confirmed execution: the bundle records no execution" })
     for (const [nonce, entry] of nonces) {
+      // §4.7.4: a late confirmation does not make the status `confirmed`, so it cannot satisfy this
+      // policy; beside an in-window confirmation it is not a failure either.
       if (entry.status !== "confirmed")
         failed.push({
           seq: entry.dispatchSeq ?? entry.evidenceSeqs[0] ?? "-",

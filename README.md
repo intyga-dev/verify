@@ -58,6 +58,12 @@ verification: it rejects any covered bundle containing a `COMMITMENT_ONLY` entry
 content could be an execution contradiction. Without that option, commitment-only inclusion remains
 valid and is reported through `commitmentOnly`; it is not proof that execution was confirmed.
 
+A trusted `confirmed` sampled after the evidence window is reported as `lateConfirmation` (per nonce;
+`lateConfirmed` lists the nonces). The effect was seen, but the statement never counts: the status stays
+as it was and `requireExecutionConfirmed` is not satisfied by it. Do not run the action again because
+the nonce reads `unconfirmed`. A trusted late `contradicted` is `lateContradiction`, and that one fails
+the policy.
+
 ## Whose key? (the trust anchor)
 
 `approvers` is **required**, and it is the single most important input. Everything else this library

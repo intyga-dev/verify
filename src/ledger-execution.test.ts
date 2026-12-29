@@ -372,6 +372,31 @@ test("a trusted contradicted statement sampled after the deadline is a late-cont
   assert.deepEqual(untrusted.lateContradicted, [])
 })
 
+test("a trusted confirmed statement sampled after the deadline is a late confirmation, never a status", () => {
+  const late = "2026-10-05T14:20:00.000Z"
+  const fold = (
+    evidence: AuditLeaf[],
+    opts: Omit<Parameters<typeof evaluateExecutionEvidence>[1], "now"> = { policy },
+  ) =>
+    evaluateExecutionEvidence(entriesOf(approvalLeaf("1"), dispatchLeaf("2"), ...evidence), {
+      ...opts,
+      now: NOW_AFTER,
+    })
+  const r = fold([evidenceLeaf("3", { sampledAt: late })])
+  assert.equal(r.checks[0]?.status, "stale")
+  assert.deepEqual(r.unconfirmed, [NONCE])
+  assert.deepEqual(r.confirmed, [])
+  assert.deepEqual(r.byNonce[NONCE]?.lateConfirmation, ["3"])
+  assert.deepEqual(r.lateConfirmed, [NONCE])
+  assert.deepEqual(r.byNonce[NONCE]?.lateContradiction, [])
+  // The window is the one the governing Dispatch Record opened: the finding does not move it.
+  assert.equal(r.byNonce[NONCE]?.effectiveDeadline, fold([]).byNonce[NONCE]?.effectiveDeadline)
+  // A late CONTRADICTED, an early confirmed, or an untrusted late confirmed are not this finding.
+  assert.deepEqual(fold([evidenceLeaf("3", { verdict: "contradicted", sampledAt: late })]).lateConfirmed, [])
+  assert.deepEqual(fold([evidenceLeaf("3", { sampledAt: "2026-10-05T13:00:00.000Z" })]).lateConfirmed, [])
+  assert.deepEqual(fold([evidenceLeaf("3", { sampledAt: late })], {}).lateConfirmed, [])
+})
+
 test("the window is evaluated on sampledAt with a 30 s clock allowance", () => {
   const at = (sampledAt: string) =>
     evaluateExecutionEvidence(

@@ -50,6 +50,7 @@ const REKOR_ISSUER = "https://rekor.sigstore.dev"
 /** The §4.7.4 findings a case pins when present; the parity runners assert each key that is given. */
 export interface Findings {
   lateContradicted?: string[]
+  lateConfirmed?: string[]
   untrustedContradicted?: string[]
   dispatchConflicts?: string[]
   windowCapped?: Record<string, boolean>
@@ -435,6 +436,7 @@ export function buildExecutionEvidenceVectors() {
       checks: [{ index: 3, status: "verified", trusted: true }],
       findings: {
         lateContradicted: [],
+        lateConfirmed: [],
         dispatchConflicts: [],
         windowCapped: { [N1]: false },
         sources: { [S1]: noGaps(1, 1) },
@@ -543,8 +545,9 @@ export function buildExecutionEvidenceVectors() {
       now: NOW_AFTER,
       byNonce: { [N1]: "unconfirmed" },
       checks: [{ index: 2, status: "stale", trusted: true }],
-      // A late CONFIRMED is stale and nothing more; only a late contradiction is an alert.
-      findings: { lateContradicted: [] },
+      // §4.7.4: a trusted late CONFIRMED is a finding of its own. The status stays unconfirmed, and
+      // only a late contradiction is the alert.
+      findings: { lateContradicted: [], lateConfirmed: [N1] },
     }),
     make({
       name: "observation-before-dispatch-is-stale",
@@ -552,6 +555,8 @@ export function buildExecutionEvidenceVectors() {
       now: NOW_AFTER,
       byNonce: { [N1]: "unconfirmed" },
       checks: [{ index: 2, status: "stale", trusted: true }],
+      // Early is not late: a measurement from before dispatch says nothing about this execution.
+      findings: { lateConfirmed: [] },
     }),
     make({
       name: "within-default-skew",
@@ -971,7 +976,7 @@ export function buildExecutionEvidenceVectors() {
       maxWindowSeconds: 60,
       byNonce: { [N1]: "unconfirmed" },
       checks: [{ index: 2, status: "stale", trusted: true }],
-      findings: { windowCapped: { [N1]: true } },
+      findings: { windowCapped: { [N1]: true }, lateConfirmed: [N1] },
     }),
     make({
       // §4.7.4: a trusted contradicted statement sampled after the deadline is reported as its own alert.
@@ -1023,6 +1028,46 @@ export function buildExecutionEvidenceVectors() {
       byNonce: { [N1]: "unconfirmed" },
       checks: [{ index: 2, status: "unbound", trusted: true }],
       findings: { lateContradicted: [] },
+    }),
+    make({
+      // §4.7.4: the late confirmation needs a trusted statement, like the late contradiction.
+      name: "untrusted-late-confirmation-is-not-a-finding",
+      rows: [approval(), dispatch(), evidence({ observedAt: "2026-10-05T14:20:00.000Z" })],
+      evidencePolicy: null,
+      now: NOW_AFTER,
+      byNonce: { [N1]: "unconfirmed" },
+      checks: [{ index: 2, status: "stale", trusted: false }],
+      findings: { lateConfirmed: [], untrustedContradicted: [] },
+    }),
+    make({
+      // … and a bound one.
+      name: "unbound-late-confirmation-is-not-a-finding",
+      rows: [
+        approval(),
+        dispatch({ hash: "0".repeat(64) }),
+        evidence({ observedAt: "2026-10-05T14:20:00.000Z" }),
+      ],
+      now: NOW_AFTER,
+      byNonce: { [N1]: "unconfirmed" },
+      checks: [{ index: 2, status: "unbound", trusted: true }],
+      findings: { lateConfirmed: [] },
+    }),
+    make({
+      // The finding never changes a status: an in-window contradiction stands.
+      name: "late-confirmation-does-not-clear-a-contradiction",
+      rows: [
+        approval(),
+        dispatch(),
+        evidence({ verdict: "contradicted" }),
+        evidence({ observedAt: "2026-10-05T14:20:00.000Z", sequence: 2 }),
+      ],
+      now: NOW_AFTER,
+      byNonce: { [N1]: "contradicted" },
+      checks: [
+        { index: 2, status: "verified", trusted: true },
+        { index: 3, status: "stale", trusted: true },
+      ],
+      findings: { lateContradicted: [], lateConfirmed: [N1] },
     }),
     make({
       // §4.7.3 source continuity: statements 1, 3 and 4 — 2 is missing.
@@ -1231,6 +1276,35 @@ export function buildExecutionEvidenceVectors() {
         { index: 3, status: "stale", trusted: true },
       ],
       findings: { lateContradicted: [N1] },
+    }),
+    make({
+      // §4.7.4: a late confirmation does not satisfy the require-all policy.
+      name: "late-confirmation-fails-required",
+      rows: [approval(), dispatch(), evidence({ observedAt: "2026-10-05T14:20:00.000Z" })],
+      now: NOW_AFTER,
+      requireExecutionConfirmed: true,
+      ok: false,
+      byNonce: { [N1]: "unconfirmed" },
+      checks: [{ index: 2, status: "stale", trusted: true }],
+      findings: { lateConfirmed: [N1] },
+    }),
+    make({
+      // Nor does it fail one an in-window confirmation satisfies — unlike a late contradiction.
+      name: "late-confirmation-beside-confirmed-passes-required",
+      rows: [
+        approval(),
+        dispatch(),
+        evidence(),
+        evidence({ observedAt: "2026-10-05T14:20:00.000Z", sequence: 2 }),
+      ],
+      now: NOW_AFTER,
+      requireExecutionConfirmed: true,
+      byNonce: { [N1]: "confirmed" },
+      checks: [
+        { index: 2, status: "verified", trusted: true },
+        { index: 3, status: "stale", trusted: true },
+      ],
+      findings: { lateContradicted: [], lateConfirmed: [N1] },
     }),
     make({
       // A contradiction under a bounded key the bundle cannot place in time: not counted, never silent.
@@ -1997,14 +2071,15 @@ export function buildExecutionEvidenceVectors() {
 
   return {
     note:
-      "DEWP §4.7 execution evidence (version 1.1, after the pre-publication review). `cases` are evidence " +
+      "DEWP §4.7 execution evidence (version 1.1, after the pre-publication review; the lateConfirmed " +
+      "finding is version 1.3). `cases` are evidence " +
       "bundles: run each with trustedRoots, evidencePolicy (whose keys may be bare SPKI strings or " +
       "{key, notBefore?, notAfter?} — DEWP §4.7.5), signaturePolicy, now (evaluation time), skewSeconds, " +
       "maxWindowSeconds and requireExecutionConfirmed as given; a case with `policy` carries a " +
       "Rekor-witnessed anchor in its checkpoint and pins the log key in options.rekorSpki (pass it as the " +
       "anchor policy and the Rekor external key). Then assert ok, execution.byNonce statuses, the " +
       "per-statement checks (seq, status, trusted) in bundle order, each key of execution.findings that is " +
-      "present (lateContradicted, dispatchConflicts, windowCapped per nonce, sources continuity) and, where " +
+      "present (lateContradicted, lateConfirmed, dispatchConflicts, windowCapped per nonce, sources continuity) and, where " +
       "present, the per-entry signature checks. `proofs` are single inclusion proofs; `execution` is the " +
       "expected statement check or null. `statements` are statement-parser cases; `builder` pins the " +
       "canonical statement bytes. `trustFiles` are SDK cases for the `intyga-evidence-sources` trust-file " +
