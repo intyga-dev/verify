@@ -39,6 +39,11 @@ if (!check.ok) throw new Error(`Refusing to proceed: ${check.reason}`);
 // ✅ A human signed off on THIS exact instruction. Safe to execute.
 ```
 
+**Build the expected `params` from what you are about to run, never from `receipt.params`.** The
+`params`, `target` and `actionType` on the receipt are an unsigned echo for display (DIV §4.4.1): anyone
+who holds the receipt can edit them, and the verifier ignores them. Passing them back as the expectation
+only compares the receipt with itself, and says nothing about what your code will execute.
+
 Why re-pass the params? So the approval can't be swapped: if what you're about to execute differs by a
 single byte from what the human saw and signed, `verifyApprovalReceipt` returns `{ ok: false }`. This is
 your defense-in-depth even against a compromised INTYGA gateway.

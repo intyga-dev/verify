@@ -177,6 +177,22 @@ const inclusionNegative = [
     expected: false,
   },
   {
+    // The comparison has two sides. Uppercasing the LEAF, with every sibling left canonical, makes the
+    // first self-pairing comparison unequal just as well, so a check on the siblings alone is not
+    // enough. From the second step the running node is computed, hence lowercase, and the path is an
+    // ordinary one.
+    name: "padding-forgery-revived-by-uppercased-leaf",
+    reason:
+      "every sibling is canonical and only the leaf is uppercase: it decodes to the same 32 bytes, so " +
+      "the root still recomputes, but the string self-pairing comparison no longer matches. DEWP " +
+      "§4.4's 64-character lowercase hex rule applies to the leaf as well as to the siblings",
+    leaf: C.toUpperCase(),
+    proof: forgedPath,
+    root: paddingRoot,
+    bounds: { index: 3, leafCount: 4 },
+    expected: false,
+  },
+  {
     name: "uppercased-root-refused",
     reason:
       "the path itself is honest, so this pins the ENCODING rule rather than the tree: digests are " +

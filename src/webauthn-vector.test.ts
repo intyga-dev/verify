@@ -109,6 +109,35 @@ test("WebAuthn vector: the receipt is bound to its own params (DIV Invariant 1)"
   assert.equal(r.ok, false, "changing an execution parameter must break the signature check")
 })
 
+// `receipt.params`, like `receipt.target` and `receipt.actionType`, is an unsigned echo of the payload
+// (DIV §4.4.1). Whoever holds a receipt can edit it, so it must never decide anything: rewriting it to
+// match a swapped action does not make the swap verify, and rewriting it alone changes nothing.
+test("WebAuthn vector: an edited params echo cannot carry a swapped action", () => {
+  const v = loadVector()
+  const pins = { expectedOrigin: v.origin, expectedRpId: v.rpId }
+  const swapped = { target: "prod-payments-eu", actionType: "payments.refund", params: { amount: 99_999 } }
+
+  const paramsOnly = verifyApprovalReceipt(
+    { ...v.receipt, params: swapped.params },
+    { ...expectationFor(v), params: swapped.params },
+    pins,
+  )
+  assert.equal(paramsOnly.ok, false)
+  assert.equal(paramsOnly.reason, "target/params/actionType do not match what was approved")
+
+  const wholeAction = verifyApprovalReceipt(
+    { ...v.receipt, ...swapped },
+    { ...expectationFor(v), ...swapped },
+    pins,
+  )
+  assert.equal(wholeAction.ok, false)
+  assert.equal(wholeAction.reason, "target/params/actionType do not match what was approved")
+
+  // The refusal comes from the caller's own values, not from the edit.
+  const echoOnly = verifyApprovalReceipt({ ...v.receipt, ...swapped }, expectationFor(v), pins)
+  assert.equal(echoOnly.ok, true, echoOnly.reason)
+})
+
 test("WebAuthn vector: the receipt is bound to its target and nonce", () => {
   const v = loadVector()
   const otherTarget = verifyApprovalReceipt(
