@@ -10,6 +10,12 @@ When INTYGA returns an approval, it hands you a **receipt**: the exact canonical
 - **No INTYGA secret required.** Verification uses approver keys **you** resolve — never a key read out of the receipt (see [Whose key?](#whose-key-the-trust-anchor)).
 - Verifies both **WebAuthn** approvals (passkey / hardware security key — the normal path) and **raw P-256** signatures (legacy/headless signer keys), plus policy `AUTO_APPROVED` receipts.
 
+The approver keys, the WebAuthn origin and the RP ID below can all come from one file, the
+**trust anchor**. An administrator exports it in the INTYGA console: open **Governance → Approval Rules**, expand
+**Export trust anchor for independent verification** and select **Download**
+([direct link](https://app.intyga.com/approvals?open=trust-anchor)). Review it and ship it with your
+deployment; never take these values from a receipt.
+
 ```ts
 import { verifyApprovalReceipt } from "@intyga/verify";
 
